@@ -1,0 +1,7 @@
+useDynLib(enrichedrf, .registration = TRUE, .fixes = "C_")
+importFrom(Rcpp, evalCpp)
+importFrom(stats, predict, pt, smooth.spline, runif, setNames)
+export(erf, erf_cluster, ct_test, cf_test)
+S3method(predict, erf)
+S3method(print, erf)
+S3method(print, erf_cond_test)

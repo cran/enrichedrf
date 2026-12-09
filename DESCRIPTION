@@ -1,0 +1,24 @@
+Package: enrichedrf
+Type: Package
+Title: Enriched Random Forests with Test-Based and Conditional Feature
+        Weighting
+Version: 0.1.0
+Date: 2026-11-08
+Authors@R: c(
+    person("Lan", "Zeng", email = "lz524@scarletmail.rutgers.edu", role = c("aut", "cre", "cph")),
+    person("Javier", "Cabrera", role = c("aut", "cph")))
+Description: Enriched random forests for classification, in which the candidate
+    features at every node are drawn by weighted sampling. Weights are equal, supplied by
+    the user, or derived per tree from in-bag q-values of t/F tests or of conditional t/F tests. 
+License: GPL-2
+Depends: R (>= 4.1.0)
+Imports: stats, utils, parallel, rpart, quantreg, Rcpp
+LinkingTo: Rcpp
+Encoding: UTF-8
+NeedsCompilation: yes
+Packaged: 2026-11-11 01:53:05 UTC; Lan
+Author: Lan Zeng [aut, cre, cph],
+  Javier Cabrera [aut, cph]
+Maintainer: Lan Zeng <lz524@scarletmail.rutgers.edu>
+Repository: CRAN
+Date/Publication: 2026-12-09 10:20:10 UTC
