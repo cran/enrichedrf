@@ -7,6 +7,28 @@ RNGkind("Mersenne-Twister", "Inversion", "Rejection")
 near <- function(a, b, tol = 1e-9) stopifnot(isTRUE(all.equal(unname(a), unname(b), tolerance = tol)))
 err <- function(expr, pat) { e <- tryCatch({ expr; NULL }, error = function(e) conditionMessage(e))
   if (is.null(e) || !grepl(pat, e)) stop(sprintf("expected an error matching '%s', got: %s", pat, format(e))) }
+## root split of every tree of a forest (printed, for comparison between platforms)
+root_splits <- function(f, lab) {
+  s <- vapply(seq_along(f$forest$trees), function(t) {
+    fit <- f$forest$trees[[t]]$nodes[[1]]$fit
+    if (is.null(fit)) return(sprintf("%d: no split", t))
+    v <- as.character(fit$frame$var[1]); sprintf("%d: %s (%s) < %.6g", t, v, f$feature_names[match(v, f$internal_names)], fit$splits[1, "index"])
+  }, "")
+  cat(sprintf("[%s] root splits | %s\n", lab, paste(s, collapse = " | ")))
+}
+## OOB probabilities recomputed independently from the stored trees: each tree's OOB rows (complement of its stored
+## in-bag set) routed through the stored node fits as predict() does, averaged in tree order as erf() does
+forest_consistent <- function(f, x, lab) {
+  X <- x; storage.mode(X) <- "double"; dimnames(X) <- list(NULL, f$internal_names)
+  sc <- matrix(0, f$n, length(f$levels)); k <- numeric(f$n)
+  for (tree in f$forest$trees) {
+    nid <- setdiff(seq_len(f$n), tree$inbag)
+    if (length(nid)) { sc[nid, ] <- sc[nid, ] + enrichedrf:::predict_tree(tree, X[nid, , drop = FALSE]); k[nid] <- k[nid] + 1 }
+  }
+  sc <- sc / k
+  if (!identical(unname(sc), unname(f$oob$prob))) stop(sprintf("%s: OOB probabilities differ from those recomputed from the stored trees", lab), call. = FALSE)
+  invisible(TRUE)
+}
 warns <- function(expr, pat) { w <- character(0); v <- withCallingHandlers(expr, warning = function(z) { w <<- c(w, conditionMessage(z)); invokeRestart("muffleWarning") })
   if (!any(grepl(pat, w))) stop("expected a warning matching ", pat); v }
 
@@ -84,15 +106,71 @@ for (mm in c("quantreg", "block")) for (tr in c("neglog", "inverse")) {
     ref_same(z$table[, names(o)], o, paste("cf", mm, tr, e)); stopifnot(identical(z$settings$engine, e))
   }
   ef <- R$v03[[paste("erf_cf", mm, tr, sep = "_")]]
+  lab <- paste("erf_cf", mm, tr)
   f <- erf(x3, y3, weighting = "conditional", method = mm, q_transform = tr, ntree = 8, seed = 7, keep_weights = TRUE)
-  ref_same(f$oob$prob, ef$prob, "erf_cf prob"); ref_same(f$tree_weights, ef$w, "erf_cf weights"); ref_same(predict(f, x3[1:4, ] + 0.1, type = "prob"), ef$test, "erf_cf test")
+  ## tree weights are computed per tree before the tree is grown and do not depend on its splits: frozen check everywhere
+  ref_same(f$tree_weights, ef$w, paste(lab, "weights"))
+  root_splits(f, lab)
+  forest_consistent(f, x3, lab)
+  ## The trees themselves are not portable bit for bit: rpart chooses a split by comparing Gini improvements in
+  ## floating point, and the reference forest contains a mathematical tie between two different partitions.
+  ## In quantreg/inverse, tree 2: f14 < -1.432 (in-bag class counts 1/0/10 | 8/10/0) and f13 < -0.461 (8/0/10 | 1/10/0)
+  ## both improve by 101/11 + 164/18 - 281/29, evaluated in opposite order; the reference resolved it by one ulp in
+  ## favour of f14.  Another platform's arithmetic can pick f13, which changes that tree's OOB predictions by up to
+  ## 1/3 (one of the ~3 trees a sample is OOB in).  So OOB and new-sample probabilities are compared with the frozen
+  ## values on the reference setup only (the arithmetic that wrote the references); elsewhere the forest path is
+  ## checked by forest_consistent() above and by the separable multiclass forest below.
+  if (ref_exact) {
+    ref_same(f$oob$prob, ef$prob, paste(lab, "prob")); ref_same(predict(f, x3[1:4, ] + 0.1, type = "prob"), ef$test, paste(lab, "test"))
+  } else {
+    d_oob <- abs(f$oob$prob - ef$prob)
+    cat(sprintf("[%s] not the reference setup: OOB probabilities not compared with the frozen forest (%d of %d differ by > %g; max abs %.3g)\n",
+                lab, sum(d_oob > ref_tol, na.rm = TRUE), sum(!is.na(ef$prob)), ref_tol, max(d_oob, na.rm = TRUE)))
+  }
   stopifnot(identical(f$conditional$engine, "rcpp_fused"))
+}
+## Portable check of the multiclass CF forest with an independent expected result: three classes separated by wide
+## gaps in a few features, noise elsewhere.  Whatever split rpart takes among the separating features (they tie
+## exactly), every tree classifies every sample correctly, so the OOB and new-sample probabilities are exactly the
+## one-hot class indicators, and the separating features carry the largest weights in every tree.
+set.seed(21); cls <- factor(rep(c("u", "v", "w"), each = 15)); ninf <- 4L
+xsep <- matrix(rnorm(45 * 60), 45, 60, dimnames = list(paste0("s", 1:45), paste0("h", 1:60)))
+xsep[, 1:ninf] <- 20 * (as.integer(cls) - 2) + runif(45 * ninf, -1, 1)
+onehot <- function(k) { z <- matrix(0, length(k), nlevels(cls), dimnames = list(NULL, levels(cls))); z[cbind(seq_along(k), as.integer(k))] <- 1; z }
+for (mm in c("quantreg", "block")) for (tr in c("neglog", "inverse")) {
+  lab <- paste("separable erf_cf", mm, tr)
+  fs <- erf(xsep, cls, weighting = "conditional", method = mm, q_transform = tr, ntree = 8, seed = 7, keep_weights = TRUE)
+  ok <- !is.na(fs$oob$prob[, 1])
+  stopifnot(fs$statistic == "CF", sum(ok) >= 40L, identical(unname(fs$oob$prob[ok, ]), unname(onehot(cls)[ok, ])), identical(fs$oob$error, 0))
+  newx <- xsep[c(1, 16, 31), ] * 0 + rep(c(-20, 0, 20), 60); newx[, -(1:ninf)] <- 0
+  stopifnot(identical(unname(predict(fs, newx, type = "prob")), unname(onehot(factor(c("u", "v", "w"))))))
+  for (t in seq_len(ncol(fs$tree_weights))) stopifnot(min(fs$tree_weights[1:ninf, t]) > max(fs$tree_weights[-(1:ninf), t]))
+  forest_consistent(fs, xsep, lab)
 }
 ref_same(cf_test(x3, y3, seed = 5, sampler = "sample.int")$table[, names(R$v03$cf_sampleint)], R$v03$cf_sampleint, "cf_sampleint")
 ## statistics: C++ against the R reference, unequal classes, constant rows, one huge row
 gi <- rep(0:2, c(3, 5, 4)); g <- factor(gi); set.seed(8); z <- matrix(rnorm(12 * 300), 300, 12); z[7, ] <- 2; z[8, ] <- gi; z[9, ] <- z[9, ] * 1e8
 b <- .Call(enrichedrf:::C_cf_stats, z, as.integer(gi), 3L); a <- enrichedrf:::anova_rows(z, g)
 stopifnot(identical(b$F, unname(a$F)), identical(b$rmse, unname(a$rmse)))
+## Regression (CRAN noLD check, 0.1.1): rowSums() in anova_rows() accumulates in R's LDOUBLE, which is plain double
+## when R is built with --disable-long-double, while the compiled within-class SS always used the compiler's long
+## double, so F and rmse differed by an ulp in about a third of the rows.  The compiled code now takes R's accumulator
+## (capabilities("long.double")).  Both branches are exercised on every build: the double branch must equal a
+## sequential double sum of the same squares, in column order, and the flag is restored afterwards.
+ld <- isTRUE(capabilities("long.double"))
+stopifnot(identical(.Call(enrichedrf:::C_set_rowsums_long_double, ld), ld))
+nk3 <- tabulate(g); cm3 <- matrix(0, nrow(z), 3); for (cl in 1:3) cm3[, cl] <- enrichedrf:::rsum(z[, gi == cl - 1L, drop = FALSE]) / nk3[cl]
+sq <- (z - cm3[, gi + 1L])^2; ssw_d <- numeric(nrow(z)); for (j in seq_len(ncol(z))) ssw_d <- ssw_d + sq[, j]
+bd <- tryCatch({ invisible(.Call(enrichedrf:::C_set_rowsums_long_double, FALSE)); .Call(enrichedrf:::C_cf_stats, z, as.integer(gi), 3L) },
+               finally = invisible(.Call(enrichedrf:::C_set_rowsums_long_double, ld)))
+stopifnot(identical(bd$F, unname((a$bss / 2) / (ssw_d / 9))), identical(bd$rmse, sqrt(ssw_d / 9)),
+          identical(.Call(enrichedrf:::C_cf_stats, z, as.integer(gi), 3L), b))
+if (!ld) stopifnot(identical(unname(a$ssw), ssw_d))           # R's own rowSums() is that double sum here
+## the documented guarantee this protects: every engine gives the CF table of the R engine, bit for bit
+for (mm in c("quantreg", "block")) {
+  t_r <- cf_test(x3, y3, seed = 5, method = mm, engine = "R")$table
+  for (e in c("rcpp_idx", "rcpp_fused")) stopifnot(identical(cf_test(x3, y3, seed = 5, method = mm, engine = e)$table, t_r))
+}
 ## sampling: same stream as the R engines, MT and L'Ecuyer, and the RNG state moves on identically
 u <- rnorm(50)
 for (k in c("Mersenne-Twister", "L'Ecuyer-CMRG")) for (smp in 0:1) {

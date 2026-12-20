@@ -41,7 +41,25 @@ for (nm in c("small", "small_inv", "small_R", "small_idx")) {
   if (nm == "small") rng_small <- z$rng_after else stopifnot(identical(z$rng_after, rng_small))   # same session: exact
 }
 f <- suppressWarnings(erf(d$x, d$y, weighting = "conditional", ntree = 8, seed = 4, keep_weights = TRUE, ct_fit_points = 1L))
-ref_same(f$tree_weights, R$erf_small$w, "erf_small weights"); ref_same(f$oob$prob, R$erf_small$prob, "erf_small prob")
+## Tree weights.  A neglog weight is -log(q) normalized over the tree, and d(-log q) = -dq/q: its absolute error is the
+## relative error of q, whatever the size of the weight, so last-bit differences of the p-values give every weight of
+## a tree an error of the same absolute order.  Relative to a small weight (q near 1) the error is amplified by
+## 1/|log q| (14 for tree 7, feature g46, element 406; up to 2.8e4 in this fixture), which can exceed the shared
+## relative tolerance ref_tol although nothing changed but roundoff.  Off the reference arithmetic, each tree's weights
+## are therefore compared with an absolute tolerance of 1e-7 x that tree's largest frozen weight.  Measured: 1-ulp
+## changes of the residual pool give at most 6.1e-9 on this scale (and leave the OOB output bit-identical); R 4.5.2 on
+## Apple Silicon about 3e-10; a real change (default fit budget, other sampler) about 1.  The reference setup stays exact.
+W <- R$erf_small$w
+if (ref_exact) ref_same(f$tree_weights, W, "erf_small weights") else {
+  stopifnot(identical(attributes(f$tree_weights), attributes(W)), identical(is.na(f$tree_weights), is.na(W)))
+  scaled <- sweep(abs(f$tree_weights - W), 2, apply(abs(W), 2, max), "/")
+  cat(sprintf("[erf_small weights] max |difference| / largest weight of its tree: %.3g (tolerance 1e-7); max abs %.3g; elements beyond the shared relative tolerance: %d\n",
+              max(scaled), max(abs(f$tree_weights - W)), sum(abs(f$tree_weights - W) > ref_tol * pmax(abs(W), abs(f$tree_weights)))))
+  if (any(scaled > 1e-7)) stop(sprintf("erf_small weights differ from the reference beyond 1e-7 of their tree's largest weight (max %.3g, element %d)",
+                                       max(scaled), which.max(scaled)), call. = FALSE)
+}
+## OOB probabilities: a separate assertion, with the shared comparison
+ref_same(f$oob$prob, R$erf_small$prob, "erf_small prob")
 stopifnot(identical(f$conditional$fit_points, 1L),
           all(f$conditional$points[, "fit_points"] == f$conditional$points[, "usable_features"]))
 ## very few fitted points give a warning; the default budget does not
@@ -93,8 +111,19 @@ out <- capture.output(print(a$res)); stopifnot(any(grepl("by weight", out)), any
 ## erf() keeps its explicit error (no silent fallback)
 err(erf(xz, g6, weighting = "conditional", ntree = 1, seed = 1, bootstrap = FALSE, minsplit = 4, minbucket = 2, node_min = 4), "sum to 0")
 ## the exception does not hide other numerical errors: the zero-|t| stop is still an error
+## Deterministic: one simulated |t| is set to exactly 0 inside ct2() just before its fit points are logged; ct_test()
+## must stop with the zero-statistic error for every engine.
+ns <- asNamespace("enrichedrf"); b <- as.list(body(ns$ct2))
+at_l1 <- which(vapply(b, function(e) identical(e, quote(l1 <- log(xsp1[i]))), NA)); stopifnot(length(at_l1) == 1L)
+trace("ct2", where = ns, print = FALSE, tracer = quote(xt1[i[1L]] <- 0), at = at_l1)
+for (e in c("rcpp_fused", "rcpp_idx", "R")) err(suppressWarnings(ct_test(d$x, d$y, seed = 11, engine = e, ct_fit_points = 1L)), "\\|t\\| = 0 \\(1\\)")
+untrace("ct2", where = ns)
+## The seeded fixture: its simulation yields an exact |t| = 0 on some platforms only (R 4.6.2 on Apple Silicon; on R 4.5.2
+## there the same statistic is 1.8e-16 and ct_test() returns a result), so either outcome is accepted, each consistent.
 FX <- readRDS("ref_numerical.rds")
-err(suppressWarnings(ct_test(FX$zero_t_x, g6, seed = FX$zero_t_seed, ct_fit_points = 1L)), "\\|t\\| = 0")
+r <- tryCatch(suppressWarnings(ct_test(FX$zero_t_x, g6, seed = FX$zero_t_seed, ct_fit_points = 1L)), error = identity)
+if (inherits(r, "error")) stopifnot(grepl("|t| = 0", conditionMessage(r), fixed = TRUE), grepl("No result is returned", conditionMessage(r), fixed = TRUE)) else
+  stopifnot(nrow(r$table) == ncol(FX$zero_t_x), !anyNA(r$table$p_value))
 ## ... and invalid weights other than "all exactly zero" are errors
 e <- tryCatch({ enrichedrf:::weight_status(c(0.5, NaN, 0.2), 0.99, "neglog"); NULL }, error = function(e) conditionMessage(e))
 stopifnot(!is.null(e))

@@ -135,13 +135,21 @@ inline void t_stats(const double* m1, const double* m2, const double* ss1, const
   }
 }
 
+// Accumulator of R's rowSums() in this R build: R sums in its LDOUBLE type, which is
+// long double, or plain double when R was built without it (configure
+// --disable-long-double, CRAN's "noLD" check).  The compiler's long double does not
+// follow R's configure option, so the choice is read from R when the package is loaded
+// (capabilities("long.double"), set by set_rowsums_long_double() from .onLoad()).
+// Where long double is no wider than double (e.g. arm64 macOS) both branches agree.
+static bool rowsums_long_double = true;
+
 // One-way ANOVA per row of z (R rows x n columns, column-major), identical to
 // anova_rows(): class sums left to right, then means; between SS summed over classes
-// in order; within SS accumulated in long double, as rowSums() does.
+// in order; within SS accumulated in the order and precision rowSums() uses.
 struct AnovaWork {
-  std::vector<double> cs, tot, nkd, bss;
+  std::vector<double> cs, tot, nkd, bss, sswd;
   std::vector<long double> ssw;
-  AnovaWork(int R, int k) : cs((std::size_t) R * k), tot(R), nkd(k), bss(R), ssw(R) {}
+  AnovaWork(int R, int k) : cs((std::size_t) R * k), tot(R), nkd(k), bss(R), sswd(R), ssw(R) {}
 };
 inline void anova_pass(const double* z, int R, int n, const int* g, int k, AnovaWork& w, double* F, double* rmse) {
   std::fill(w.cs.begin(), w.cs.end(), 0.0);
@@ -149,6 +157,7 @@ inline void anova_pass(const double* z, int R, int n, const int* g, int k, Anova
   std::fill(w.nkd.begin(), w.nkd.end(), 0.0);
   std::fill(w.bss.begin(), w.bss.end(), 0.0);
   std::fill(w.ssw.begin(), w.ssw.end(), 0.0L);
+  std::fill(w.sswd.begin(), w.sswd.end(), 0.0);
   for (int j = 0; j < n; ++j) {
     const double* col = z + (std::size_t) j * R;
     double* cs = w.cs.data() + (std::size_t) g[j] * R;
@@ -166,11 +175,12 @@ inline void anova_pass(const double* z, int R, int n, const int* g, int k, Anova
   for (int j = 0; j < n; ++j) {
     const double* col = z + (std::size_t) j * R;
     const double* cm = w.cs.data() + (std::size_t) g[j] * R;
-    for (int r = 0; r < R; ++r) { const double a = col[r] - cm[r]; const double a2 = a * a; w.ssw[r] += a2; }
+    if (rowsums_long_double) for (int r = 0; r < R; ++r) { const double a = col[r] - cm[r]; const double a2 = a * a; w.ssw[r] += a2; }
+    else                     for (int r = 0; r < R; ++r) { const double a = col[r] - cm[r]; const double a2 = a * a; w.sswd[r] += a2; }
   }
   const double dfb = k - 1.0, dfw = (double) n - k;
   for (int r = 0; r < R; ++r) {
-    const double s = (double) w.ssw[r];
+    const double s = rowsums_long_double ? (double) w.ssw[r] : w.sswd[r];
     F[r] = (w.bss[r] / dfb) / (s / dfw);
     rmse[r] = s / dfw;
   }
@@ -443,7 +453,14 @@ SEXP ct_sample_idx(SEXP L_, SEXP N_, SEXP sampler_, SEXP lec_) {
   END_RCPP
 }
 
+// Called once from .onLoad() with capabilities("long.double"); see rowsums_long_double.
+SEXP set_rowsums_long_double(SEXP x_) {
+  rowsums_long_double = Rf_asLogical(x_) == TRUE;
+  return Rf_ScalarLogical(rowsums_long_double);
+}
+
 static const R_CallMethodDef callMethods[] = {
+  {"set_rowsums_long_double", (DL_FUNC) &set_rowsums_long_double, 1},
   {"ct_stats_idx",  (DL_FUNC) &ct_stats_idx,  8},
   {"ct_sim_blocks", (DL_FUNC) &ct_sim_blocks, 8},
   {"ct_sim_final",  (DL_FUNC) &ct_sim_final,  7},

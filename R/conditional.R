@@ -15,11 +15,12 @@
 ## sqrt(SSW / (n - k)).  g: factor without
 ## empty levels.
 anova_rows <- function(x, g) {
-  nk <- tabulate(g); k <- length(nk); n <- ncol(x)
-  M <- matrix(0, n, k); M[cbind(seq_len(n), as.integer(g))] <- 1
-  cm <- t(t(x %*% M) / nk)                                   # class means, rows x classes
+  nk <- tabulate(g); k <- length(nk); n <- ncol(x); gi <- as.integer(g)
+  ## class means, rows x classes; sums as in rsum() (sequential, independent of the BLAS)
+  cm <- matrix(0, nrow(x), k, dimnames = list(rownames(x), NULL))
+  for (cl in seq_len(k)) cm[, cl] <- rsum(x[, gi == cl, drop = FALSE]) / nk[cl]
   xm <- rmean(x)
-  bss <- c((cm - xm)^2 %*% nk)
+  bss <- rsum((cm - xm)^2, nk)
   ssw <- rowSums((x - cm[, as.integer(g), drop = FALSE])^2)  # direct, never negative
   list(F = (bss / (k - 1)) / (ssw / (n - k)), ssw = ssw, bss = bss, rmse = sqrt(ssw / (n - k)), df1 = k - 1, df2 = n - k)
 }

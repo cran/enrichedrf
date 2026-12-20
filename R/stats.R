@@ -2,13 +2,27 @@
 ## Statistical helpers.  Their exact arithmetic and operation order define the results.
 
 toarray <- function(x) array(unlist(x), dim(x), dimnames(x))
-rmean <- function(x, n = ncol(x)) c(x %*% rep(1, n)) / n
-rvar <- function(x, n = ncol(x)) c((x - rmean(x))^2 %*% rep(1, n)) / (n - 1)
+
+## Row sums as one sequential left-to-right sum over the columns, in double precision;
+## with column weights w, the sum of w[j] * x[, j] (each product rounded, then added).
+## This is the operation order of the compiled engines (src/ct_core.cpp).  It is not
+## left to %*%, whose order depends on the BLAS R is linked to: the reference BLAS
+## sums in this order, but an optimised BLAS (vecLib/Accelerate, OpenBLAS, MKL) may
+## sum blockwise or fuse multiply-adds, which changes the last bits and made the "R"
+## engine differ from "rcpp_idx" / "rcpp_fused".  Unnamed result, as c(x %*% w).
+rsum <- function(x, w = NULL) {
+  s <- numeric(nrow(x))
+  if (is.null(w)) for (j in seq_len(ncol(x))) s <- s + x[, j]
+  else for (j in seq_len(ncol(x))) s <- s + w[j] * x[, j]
+  unname(s)
+}
+rmean <- function(x, n = ncol(x)) rsum(x) / n
+rvar <- function(x, n = ncol(x)) rsum((x - rmean(x))^2) / (n - 1)
 rsd <- function(x) sqrt(rvar(x))
 
 ## pooled within-group SD (erf rsp): one sequential sum over both groups' columns
 rsp <- function(x, y, n = ncol(x), m = ncol(y))
-  sqrt(c(cbind((x - rmean(x))^2, (y - rmean(y))^2) %*% rep(1, n + m)) / (n + m - 2))
+  sqrt(rsum(cbind((x - rmean(x))^2, (y - rmean(y))^2)) / (n + m - 2))
 
 ## two-sample t (pooled standard error, pooled_se()) with fixed thresholds |num| < 1e-6 & den < 1e-6 -> t = 0
 rtt2 <- function(x1, x2, fu = 0, paired = FALSE, num.thresh = 10^(-6), denom.thresh = 10^(-6)) {
